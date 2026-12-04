@@ -14,24 +14,43 @@ class DistrictAgent(mg.GeoAgent):
             self.population_table['diab'].eq('yes').astype(int)
             + 2 * self.population_table['hf'].eq('yes').astype(int)
         )
-        self.eligible_population = self.population_table.loc[
-            (self.population_table.care_hours > 0) & (self.population_table.value > 0)
-        ].copy()
-        self.profiles = self.eligible_population.to_dict('records')
-        self.weights = [p['value'] for p in self.profiles]
+        self.population_table['available'] = self.population_table['value'].copy()
+        self.population_table['discharged'] = 0
         self.cdc = []
         self.requests = self.satisfied = self.unsatisfied = 0
         self.cumulative_requests = self.cumulative_unsatisfied = 0
 
+    @property
+    def eligible_population(self):
+        return self.population_table.loc[self.population_table.care_hours > 0]
+
+    @property
+    def remaining_patients(self):
+        return int(self.eligible_population.available.sum())
+
+    @property
+    def cumulative_admitted(self):
+        return int((self.eligible_population.value - self.eligible_population.available).sum())
+
+    @property
+    def cumulative_discharged(self):
+        return int(self.population_table.discharged.sum())
+
     def step(self):
         self.requests = self.satisfied = self.unsatisfied = 0
-        if not self.profiles:
-            return
-        # Independent requests sampled in proportion to profile population.
-        selected = self.model.random.choices(
-            self.profiles, weights=self.weights, k=self.model.requests_per_district
-        )
-        for profile in selected:
+        unsuccessful = []
+        for _ in range(self.model.requests_per_district):
+            eligible = self.population_table.loc[
+                (self.population_table.care_hours > 0) &
+                (self.population_table.available > 0)
+            ]
+            if eligible.empty:
+                break
+            selected = eligible.sample(n=1, weights='available', random_state=self.model.rng)
+            i = selected.index[0]
+            profile = selected.iloc[0].to_dict()
+            profile['profile_index'] = i
+            self.population_table.at[i, 'available'] -= 1
             self.requests += 1
             candidates = [c for c in self.cdc if c.available_spots > 0]
             if candidates:
@@ -40,6 +59,9 @@ class DistrictAgent(mg.GeoAgent):
                     self.satisfied += 1
                     continue
             self.unsatisfied += 1
+            unsuccessful.append(i)
+        for i in unsuccessful:
+            self.population_table.at[i, 'available'] += 1
         self.cumulative_requests += self.requests
         self.cumulative_unsatisfied += self.unsatisfied
 
@@ -64,7 +86,7 @@ class CaseComunita(mg.GeoAgent):
     def provide_assistance(self, profile):
         if self.available_spots <= 0:
             return False
-        patient = {k: v for k, v in profile.items() if k != 'value'}
+        patient = {k: v for k, v in profile.items() if k not in ('value', 'available', 'discharged')}
         patient['remaining_hours'] = int(profile['care_hours'])
         self.occupied_spots.append(patient)
         self.admissions += 1
@@ -79,6 +101,9 @@ class CaseComunita(mg.GeoAgent):
         self.hours_provided = len(self.occupied_spots)
         for patient in self.occupied_spots:
             patient['remaining_hours'] -= 1
+            if patient['remaining_hours'] == 0:
+                origin = self.model.districts[patient['distretto']]
+                origin.population_table.at[patient['profile_index'], 'discharged'] += 1
         self.occupied_spots = [p for p in self.occupied_spots if p['remaining_hours'] > 0]
         self.discharges = self.hours_provided - len(self.occupied_spots)
 
@@ -131,6 +156,9 @@ class PopulationModel(mesa.Model):
         self.total_population = int(df.value.sum())
         self.datacollector = mesa.DataCollector(model_reporters={
             'N': lambda m: m.total_population,
+            'remaining_patients': lambda m: sum(d.remaining_patients for d in m.districts.values()),
+            'cumulative_admitted': lambda m: sum(d.cumulative_admitted for d in m.districts.values()),
+            'cumulative_discharged': lambda m: sum(d.cumulative_discharged for d in m.districts.values()),
             'N_cdc': lambda m: len(m.agents_by_type.get(CaseComunita, [])),
             'requests': lambda m: sum(d.requests for d in m.districts.values()),
             'patients_assisted': lambda m: sum(d.satisfied for d in m.districts.values()),
@@ -141,7 +169,9 @@ class PopulationModel(mesa.Model):
             'discharges': lambda m: sum(c.discharges for c in m.agents_by_type.get(CaseComunita, [])),
         }, agenttype_reporters={DistrictAgent: {
             'distretto': 'distretto', 'requests': 'requests', 'satisfied': 'satisfied',
-            'unsatisfied': 'unsatisfied', 'cumulative_unsatisfied': 'cumulative_unsatisfied'
+            'unsatisfied': 'unsatisfied', 'cumulative_unsatisfied': 'cumulative_unsatisfied',
+            'remaining_patients': 'remaining_patients', 'cumulative_admitted': 'cumulative_admitted',
+            'cumulative_discharged': 'cumulative_discharged'
         }})
         self.datacollector.collect(self)
 
@@ -154,6 +184,12 @@ class PopulationModel(mesa.Model):
             c.advance_hour()
         self.datacollector.collect(self)
 
+    @property
+    def all_patients_assisted(self):
+        return all(d.remaining_patients == 0 for d in self.districts.values()) and all(
+            not c.occupied_spots for c in self.agents_by_type.get(CaseComunita, [])
+        )
+
     def district_summary(self, **conditions):
         rows = []
         for d in self.districts.values():
@@ -164,6 +200,10 @@ class PopulationModel(mesa.Model):
             occupied = sum(len(c.occupied_spots) for c in d.cdc)
             rows.append(dict(distretto=d.distretto, population=d.population,
                 n_selected=int(table.value.sum()), n_cdc=len(d.cdc),
+                remaining_patients=int(table.loc[table.care_hours > 0, 'available'].sum()),
+                cumulative_admitted=int((table.value - table.available).sum()),
+                cumulative_discharged=int(table.discharged.sum()),
+                receiving_care=int((table.value - table.available - table.discharged).sum()),
                 requests=d.requests, satisfied=d.satisfied, unsatisfied=d.unsatisfied,
                 cumulative_requests=d.cumulative_requests,
                 cumulative_unsatisfied=d.cumulative_unsatisfied,
