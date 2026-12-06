@@ -16,6 +16,7 @@ class DistrictAgent(mg.GeoAgent):
         )
         self.population_table['available'] = self.population_table['value'].copy()
         self.population_table['discharged'] = 0
+        self.population_table[['admitted_hour', 'assisted_hour', 'discharged_hour', 'hours_provided']] = 0
         self.cdc = []
         self.neighbors = []
         self.external_admissions = 0
@@ -96,6 +97,40 @@ class DistrictAgent(mg.GeoAgent):
         else float("nan")
         )
 
+    def condition_summary(self, **conditions):
+        table = self.eligible_population
+        for key, value in conditions.items():
+            table = table.loc[table[key] == value]
+        n = int(table['value'].sum())
+        admitted = int(table['admitted_hour'].sum())
+        assisted = int(table['assisted_hour'].sum())
+        discharged = int(table['discharged_hour'].sum())
+        cumulative_admitted = int((table['value'] - table['available']).sum())
+        cumulative_discharged = int(table['discharged'].sum())
+        required = int((table['value'] * table['care_hours']).sum())
+        provided = int(table['hours_provided'].sum())
+
+        def pct(num, den):
+            return num / den * 100 if den > 0 else float('nan')
+
+        return {
+            'n_eligible': n,
+            'remaining_patients': int(table['available'].sum()),
+            'admitted': admitted,
+            'assisted': assisted,
+            'discharged': discharged,
+            'cumulative_admitted': cumulative_admitted,
+            'cumulative_discharged': cumulative_discharged,
+            'pct_admitted': pct(admitted, n),
+            'pct_assisted': pct(assisted, n),
+            'pct_discharged': pct(discharged, n),
+            'pct_cumulative_admitted': pct(cumulative_admitted, n),
+            'pct_cumulative_discharged': pct(cumulative_discharged, n),
+            'total_required_hours': required,
+            'cumulative_hours_provided': provided,
+            'workload_coverage': pct(provided, required),
+        }
+
     def select_facility(self, profile):
         if self.cdc: # it verifies if the cdc exists, not if it is satured
             candidates = [c for c in self.cdc if c.available_spots_for(profile) > 0]
@@ -114,6 +149,7 @@ class DistrictAgent(mg.GeoAgent):
         self.external_admissions = 0
         self.requests = self.admitted = self.unsatisfied = 0
         self.assisted = self.discharged = 0
+        self.population_table[['admitted_hour', 'assisted_hour', 'discharged_hour']] = 0
         unsuccessful = []
         for _ in range(self.model.requests_per_district):
             eligible = self.population_table.loc[
@@ -131,6 +167,7 @@ class DistrictAgent(mg.GeoAgent):
             facility = self.select_facility(profile)
             if facility is not None and facility.provide_assistance(profile):
                 self.admitted += 1
+                self.population_table.at[i, 'admitted_hour'] += 1
                 if facility.distretto != self.distretto:
                     self.external_admissions += 1
                     self.cumulative_external_admissions += 1
@@ -215,7 +252,7 @@ class CaseComunita(mg.GeoAgent):
     def provide_assistance(self, profile):
         if self.available_spots_for(profile) <= 0:
             return False
-        patient = {k: v for k, v in profile.items() if k not in ('value', 'available', 'discharged')}
+        patient = {k: v for k, v in profile.items() if k not in ('value', 'available', 'discharged', 'admitted_hour', 'assisted_hour', 'discharged_hour', 'hours_provided')}
         patient['remaining_hours'] = int(profile['care_hours'])
         self.remaining.append(patient)
         self.admitted += 1
@@ -228,12 +265,16 @@ class CaseComunita(mg.GeoAgent):
     def advance_hour(self):
         self.assisted = len(self.remaining)
         for patient in self.remaining:
-            origin = self.model.districts[patient["distretto"]] 
+            origin = self.model.districts[patient["distretto"]]
+            i = patient['profile_index']
             origin.assisted += 1
             origin.cumulative_hours_provided += 1
+            origin.population_table.at[i, 'assisted_hour'] += 1
+            origin.population_table.at[i, 'hours_provided'] += 1
             patient["remaining_hours"] -= 1
             if patient["remaining_hours"] == 0:
                 origin.discharged += 1
+                origin.population_table.at[i, 'discharged_hour'] += 1
                 origin.population_table.at[
                     patient["profile_index"], "discharged"
                 ] += 1
@@ -328,6 +369,9 @@ class PopulationModel(mesa.Model):
             'workload_coverage': 'workload_coverage',
             'assisted': 'assisted',
             'discharged': 'discharged',
+            'diab_only': lambda d: d.condition_summary(diab='yes', hf='no'),
+            'hf_only': lambda d: d.condition_summary(diab='no', hf='yes'),
+            'diab_hf': lambda d: d.condition_summary(diab='yes', hf='yes'),
         }})
         self.datacollector.collect(self)
 
@@ -359,11 +403,14 @@ class PopulationModel(mesa.Model):
         )
 
     def district_summary(self, **conditions):
+        # Coverage and admission/assistance/discharge counts respect filters.
+        # Facility capacity, occupancy, requests and external admissions remain district-wide.
         rows = []
         for d in self.districts.values():
             table = d.population_table
             for key, value in conditions.items():
                 table = table.loc[table[key] == value]
+            coverage = d.condition_summary(**conditions)
             capacity = sum(c.spot_capacity for c in d.cdc)
             occupied = sum(len(c.remaining) for c in d.cdc)
             rows.append(dict(distretto=d.distretto, population=d.population,
@@ -375,24 +422,24 @@ class PopulationModel(mesa.Model):
                 n_neighbors=len(d.neighbors),
                 external_admissions=d.external_admissions,
                 cumulative_external_admissions=d.cumulative_external_admissions,
-                requests=d.requests, admitted=d.admitted, unsatisfied=d.unsatisfied,
+                requests=d.requests, admitted=coverage['admitted'], unsatisfied=d.unsatisfied,
                 cumulative_requests=d.cumulative_requests,
                 cumulative_unsatisfied=d.cumulative_unsatisfied,
                 total_capacity=capacity, remaining=occupied,
                 available_spots=capacity-occupied,
                 occupancy_rate=occupied/capacity if capacity else float('nan'),
 #                assisted=sum(c.assisted for c in d.cdc),
-                assisted=d.assisted,
-                discharged=d.discharged,
-                n_eligible=d.n_eligible,
-                pct_admitted=d.pct_admitted,
-                pct_assisted=d.pct_assisted,
-                pct_discharged=d.pct_discharged,
-                pct_cumulative_admitted=d.pct_cumulative_admitted,          
-                pct_cumulative_discharged=d.pct_cumulative_discharged,
-                total_required_hours=d.total_required_hours,
-                cumulative_hours_provided=d.cumulative_hours_provided,
-                workload_coverage=d.workload_coverage,
+                assisted=coverage['assisted'],
+                discharged=coverage['discharged'],
+                n_eligible=coverage['n_eligible'],
+                pct_admitted=coverage['pct_admitted'],
+                pct_assisted=coverage['pct_assisted'],
+                pct_discharged=coverage['pct_discharged'],
+                pct_cumulative_admitted=coverage['pct_cumulative_admitted'],          
+                pct_cumulative_discharged=coverage['pct_cumulative_discharged'],
+                total_required_hours=coverage['total_required_hours'],
+                cumulative_hours_provided=coverage['cumulative_hours_provided'],
+                workload_coverage=coverage['workload_coverage'],
                 geometry=d.geometry))
         return gpd.GeoDataFrame(rows, geometry='geometry', crs=self.space.crs)
 
