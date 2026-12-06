@@ -21,7 +21,9 @@ class DistrictAgent(mg.GeoAgent):
         self.external_admissions = 0
         self.cumulative_external_admissions = 0
         self.requests = self.admitted = self.unsatisfied = 0
+        self.assisted = self.discharged = 0
         self.cumulative_requests = self.cumulative_unsatisfied = 0
+        self.cumulative_hours_provided = 0
 
     @property
     def eligible_population(self):
@@ -38,6 +40,61 @@ class DistrictAgent(mg.GeoAgent):
     @property
     def cumulative_discharged(self):
         return int(self.population_table.discharged.sum())
+    
+    @property
+    def n_eligible(self): 
+        return int(self.eligible_population["value"].sum())
+    
+    @property
+    def pct_admitted(self):
+        return (
+        self.admitted / self.n_eligible * 100
+        if self.n_eligible > 0 else float("nan")
+        )
+
+    @property
+    def pct_assisted(self):
+        return (
+        self.assisted / self.n_eligible * 100
+        if self.n_eligible > 0 else float("nan")
+        )
+
+    @property
+    def pct_discharged(self):
+        return (
+        self.discharged / self.n_eligible * 100
+        if self.n_eligible > 0 else float("nan")
+        )
+    
+    @property
+    def pct_cumulative_admitted(self):
+        return (
+        self.cumulative_admitted / self.n_eligible * 100
+        if self.n_eligible > 0 else float("nan")
+        )
+
+    @property
+    def pct_cumulative_discharged(self):
+        return (
+        self.cumulative_discharged / self.n_eligible * 100
+        if self.n_eligible > 0 else float("nan")
+        )
+    
+    @property
+    def total_required_hours(self):
+        return int(
+        (self.population_table["value"] *
+         self.population_table["care_hours"]).sum()
+        )
+    
+    @property
+    def workload_coverage(self):
+        return (
+        self.cumulative_hours_provided /
+        self.total_required_hours * 100
+        if self.total_required_hours > 0
+        else float("nan")
+        )
 
     def select_facility(self, profile):
         if self.cdc: # it verifies if the cdc exists, not if it is satured
@@ -56,6 +113,7 @@ class DistrictAgent(mg.GeoAgent):
     def step(self):
         self.external_admissions = 0
         self.requests = self.admitted = self.unsatisfied = 0
+        self.assisted = self.discharged = 0
         unsuccessful = []
         for _ in range(self.model.requests_per_district):
             eligible = self.population_table.loc[
@@ -168,14 +226,21 @@ class CaseComunita(mg.GeoAgent):
         self.admitted = self.discharged = self.assisted = 0
 
     def advance_hour(self):
-        # Deliver one hour of care to each admitted patient.
         self.assisted = len(self.remaining)
         for patient in self.remaining:
-            patient['remaining_hours'] -= 1
-            if patient['remaining_hours'] == 0:
-                origin = self.model.districts[patient['distretto']]
-                origin.population_table.at[patient['profile_index'], 'discharged'] += 1
-        self.remaining = [p for p in self.remaining if p['remaining_hours'] > 0]
+            origin = self.model.districts[patient["distretto"]] 
+            origin.assisted += 1
+            origin.cumulative_hours_provided += 1
+            patient["remaining_hours"] -= 1
+            if patient["remaining_hours"] == 0:
+                origin.discharged += 1
+                origin.population_table.at[
+                    patient["profile_index"], "discharged"
+                ] += 1
+        self.remaining = [
+            p for p in self.remaining
+            if p["remaining_hours"] > 0
+        ]
         self.discharged = self.assisted - len(self.remaining)
 
 
@@ -251,7 +316,18 @@ class PopulationModel(mesa.Model):
             'distretto': 'distretto', 'requests': 'requests', 'admitted': 'admitted',
             'unsatisfied': 'unsatisfied', 'cumulative_unsatisfied': 'cumulative_unsatisfied',
             'remaining_patients': 'remaining_patients', 'cumulative_admitted': 'cumulative_admitted',
-            'cumulative_discharged': 'cumulative_discharged'
+            'cumulative_discharged': 'cumulative_discharged',
+            'n_eligible': 'n_eligible',
+            'pct_admitted': 'pct_admitted',
+            'pct_assisted': 'pct_assisted',
+            'pct_discharged': 'pct_discharged',
+            'pct_cumulative_admitted': 'pct_cumulative_admitted',
+            'pct_cumulative_discharged': 'pct_cumulative_discharged',
+            'total_required_hours': 'total_required_hours',
+            'cumulative_hours_provided': 'cumulative_hours_provided',
+            'workload_coverage': 'workload_coverage',
+            'assisted': 'assisted',
+            'discharged': 'discharged',
         }})
         self.datacollector.collect(self)
 
@@ -305,7 +381,18 @@ class PopulationModel(mesa.Model):
                 total_capacity=capacity, remaining=occupied,
                 available_spots=capacity-occupied,
                 occupancy_rate=occupied/capacity if capacity else float('nan'),
-                assisted=sum(c.assisted for c in d.cdc),
+#                assisted=sum(c.assisted for c in d.cdc),
+                assisted=d.assisted,
+                discharged=d.discharged,
+                n_eligible=d.n_eligible,
+                pct_admitted=d.pct_admitted,
+                pct_assisted=d.pct_assisted,
+                pct_discharged=d.pct_discharged,
+                pct_cumulative_admitted=d.pct_cumulative_admitted,          
+                pct_cumulative_discharged=d.pct_cumulative_discharged,
+                total_required_hours=d.total_required_hours,
+                cumulative_hours_provided=d.cumulative_hours_provided,
+                workload_coverage=d.workload_coverage,
                 geometry=d.geometry))
         return gpd.GeoDataFrame(rows, geometry='geometry', crs=self.space.crs)
 
