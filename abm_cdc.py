@@ -20,7 +20,7 @@ class DistrictAgent(mg.GeoAgent):
         self.neighbors = []
         self.external_admissions = 0
         self.cumulative_external_admissions = 0
-        self.requests = self.satisfied = self.unsatisfied = 0
+        self.requests = self.admitted = self.unsatisfied = 0
         self.cumulative_requests = self.cumulative_unsatisfied = 0
 
     @property
@@ -55,7 +55,7 @@ class DistrictAgent(mg.GeoAgent):
 
     def step(self):
         self.external_admissions = 0
-        self.requests = self.satisfied = self.unsatisfied = 0
+        self.requests = self.admitted = self.unsatisfied = 0
         unsuccessful = []
         for _ in range(self.model.requests_per_district):
             eligible = self.population_table.loc[
@@ -72,7 +72,7 @@ class DistrictAgent(mg.GeoAgent):
             self.requests += 1
             facility = self.select_facility(profile)
             if facility is not None and facility.provide_assistance(profile):
-                self.satisfied += 1
+                self.admitted += 1
                 if facility.distretto != self.distretto:
                     self.external_admissions += 1
                     self.cumulative_external_admissions += 1
@@ -95,8 +95,8 @@ class CaseComunita(mg.GeoAgent):
         self.x, self.y = geometry.x, geometry.y
         self.location_is_proxy = True
 #        self.spot_capacity = model.spots_per_cdc
-        self.occupied_spots = []
-        self.admissions = self.discharges = self.hours_provided = 0
+        self.remaining = []
+        self.admitted = self.discharged = self.assisted = 0
         self.n_infermieri = int(max(7, self.district.population / 5000))
         self.spot_capacity = int((self.n_infermieri * 36) / (24 * 7)) #spots_per_cdc
         self.capacity_by_condition = None
@@ -146,37 +146,37 @@ class CaseComunita(mg.GeoAgent):
                 f"diab={p['diab']}",
                 f"hf={p['hf']}"
              ) == condition
-            for p in self.occupied_spots
+            for p in self.remaining
         )
         return self.capacity_by_condition.get(condition, 0) - occupied
 
     @property
     def available_spots(self):
-        return self.spot_capacity - len(self.occupied_spots)
+        return self.spot_capacity - len(self.remaining)
 
     def provide_assistance(self, profile):
         if self.available_spots_for(profile) <= 0:
             return False
         patient = {k: v for k, v in profile.items() if k not in ('value', 'available', 'discharged')}
         patient['remaining_hours'] = int(profile['care_hours'])
-        self.occupied_spots.append(patient)
-        self.admissions += 1
+        self.remaining.append(patient)
+        self.admitted += 1
         return True
 
     def step(self):
         # Reset hourly counters, not occupancy.
-        self.admissions = self.discharges = self.hours_provided = 0
+        self.admitted = self.discharged = self.assisted = 0
 
     def advance_hour(self):
         # Deliver one hour of care to each admitted patient.
-        self.hours_provided = len(self.occupied_spots)
-        for patient in self.occupied_spots:
+        self.assisted = len(self.remaining)
+        for patient in self.remaining:
             patient['remaining_hours'] -= 1
             if patient['remaining_hours'] == 0:
                 origin = self.model.districts[patient['distretto']]
                 origin.population_table.at[patient['profile_index'], 'discharged'] += 1
-        self.occupied_spots = [p for p in self.occupied_spots if p['remaining_hours'] > 0]
-        self.discharges = self.hours_provided - len(self.occupied_spots)
+        self.remaining = [p for p in self.remaining if p['remaining_hours'] > 0]
+        self.discharged = self.assisted - len(self.remaining)
 
 
 class PopulationModel(mesa.Model):
@@ -237,18 +237,18 @@ class PopulationModel(mesa.Model):
             'cumulative_discharged': lambda m: sum(d.cumulative_discharged for d in m.districts.values()),
             'N_cdc': lambda m: len(m.agents_by_type.get(CaseComunita, [])),
             'requests': lambda m: sum(d.requests for d in m.districts.values()),
-            'patients_assisted': lambda m: sum(d.satisfied for d in m.districts.values()),
+            'admitted': lambda m: sum(d.admitted for d in m.districts.values()),
             'external_admissions': lambda m: sum(d.external_admissions for d in m.districts.values()),
             'cumulative_external_admissions': lambda m: sum(d.cumulative_external_admissions for d in m.districts.values()),
             'unsatisfied': lambda m: sum(d.unsatisfied for d in m.districts.values()),
             'available_spots': lambda m: sum(c.available_spots for c in m.agents_by_type.get(CaseComunita, [])),
-            'occupied_spots': lambda m: sum(len(c.occupied_spots) for c in m.agents_by_type.get(CaseComunita, [])),
-            'hours_provided': lambda m: sum(c.hours_provided for c in m.agents_by_type.get(CaseComunita, [])),
-            'discharges': lambda m: sum(c.discharges for c in m.agents_by_type.get(CaseComunita, [])),
+            'remaining': lambda m: sum(len(c.remaining) for c in m.agents_by_type.get(CaseComunita, [])),
+            'assisted': lambda m: sum(c.assisted for c in m.agents_by_type.get(CaseComunita, [])),
+            'discharged': lambda m: sum(c.discharged for c in m.agents_by_type.get(CaseComunita, [])),
         }, agenttype_reporters={DistrictAgent: {
             'external_admissions': 'external_admissions',
             'cumulative_external_admissions': 'cumulative_external_admissions',
-            'distretto': 'distretto', 'requests': 'requests', 'satisfied': 'satisfied',
+            'distretto': 'distretto', 'requests': 'requests', 'admitted': 'admitted',
             'unsatisfied': 'unsatisfied', 'cumulative_unsatisfied': 'cumulative_unsatisfied',
             'remaining_patients': 'remaining_patients', 'cumulative_admitted': 'cumulative_admitted',
             'cumulative_discharged': 'cumulative_discharged'
@@ -277,9 +277,9 @@ class PopulationModel(mesa.Model):
         self.datacollector.collect(self)
 
     @property
-    def all_patients_assisted(self):
+    def all_patients_discharged(self):
         return all(d.remaining_patients == 0 for d in self.districts.values()) and all(
-            not c.occupied_spots for c in self.agents_by_type.get(CaseComunita, [])
+            not c.remaining for c in self.agents_by_type.get(CaseComunita, [])
         )
 
     def district_summary(self, **conditions):
@@ -289,7 +289,7 @@ class PopulationModel(mesa.Model):
             for key, value in conditions.items():
                 table = table.loc[table[key] == value]
             capacity = sum(c.spot_capacity for c in d.cdc)
-            occupied = sum(len(c.occupied_spots) for c in d.cdc)
+            occupied = sum(len(c.remaining) for c in d.cdc)
             rows.append(dict(distretto=d.distretto, population=d.population,
                 n_selected=int(table.value.sum()), n_cdc=len(d.cdc),
                 remaining_patients=int(table.loc[table.care_hours > 0, 'available'].sum()),
@@ -299,13 +299,13 @@ class PopulationModel(mesa.Model):
                 n_neighbors=len(d.neighbors),
                 external_admissions=d.external_admissions,
                 cumulative_external_admissions=d.cumulative_external_admissions,
-                requests=d.requests, satisfied=d.satisfied, unsatisfied=d.unsatisfied,
+                requests=d.requests, admitted=d.admitted, unsatisfied=d.unsatisfied,
                 cumulative_requests=d.cumulative_requests,
                 cumulative_unsatisfied=d.cumulative_unsatisfied,
-                total_capacity=capacity, occupied_spots=occupied,
+                total_capacity=capacity, remaining=occupied,
                 available_spots=capacity-occupied,
                 occupancy_rate=occupied/capacity if capacity else float('nan'),
-                hours_provided=sum(c.hours_provided for c in d.cdc),
+                assisted=sum(c.assisted for c in d.cdc),
                 geometry=d.geometry))
         return gpd.GeoDataFrame(rows, geometry='geometry', crs=self.space.crs)
 
