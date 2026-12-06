@@ -94,9 +94,11 @@ class CaseComunita(mg.GeoAgent):
         self.district.cdc.append(self)
         self.x, self.y = geometry.x, geometry.y
         self.location_is_proxy = True
-        self.spot_capacity = model.spots_per_cdc
+#        self.spot_capacity = model.spots_per_cdc
         self.occupied_spots = []
         self.admissions = self.discharges = self.hours_provided = 0
+        self.n_infermieri = int(max(7, self.district.population / 5000))
+        self.spot_capacity = int((self.n_infermieri * 36) / (24 * 7)) #spots_per_cdc
 
     @property
     def available_spots(self):
@@ -129,7 +131,7 @@ class CaseComunita(mg.GeoAgent):
 
 class PopulationModel(mesa.Model):
     def __init__(self, output_csv, shapefile, cdc_excel, sep=';', seed=None,
-                 requests_per_district=10, spots_per_cdc=100):
+                 requests_per_district=10, spots_per_cdc= 100 ):
         super().__init__(seed=seed)
         if not isinstance(requests_per_district, int) or requests_per_district < 0:
             raise ValueError('requests_per_district must be a nonnegative integer')
