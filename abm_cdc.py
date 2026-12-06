@@ -101,7 +101,10 @@ class CaseComunita(mg.GeoAgent):
         self.spot_capacity = int((self.n_infermieri * 36) / (24 * 7)) #spots_per_cdc
         self.capacity_by_condition = None
         if model.specialization == 'min_specialization':
-            conditions = [('yes', 'no'), ('no', 'yes'), ('yes', 'yes')]
+            conditions = [   
+                ("diab=yes", "hf=no"),
+                ("diab=no", "hf=yes"),
+                ("diab=yes", "hf=yes")]
             base, remainder = divmod(self.spot_capacity, 3)
             self.capacity_by_condition = dict.fromkeys(conditions, base)
             for condition in self.model.random.sample(conditions, remainder):
@@ -110,9 +113,15 @@ class CaseComunita(mg.GeoAgent):
     def available_spots_for(self, profile):
         if self.model.specialization == 'no_specialization':
             return self.available_spots
-        condition = (profile['diab'], profile['hf'])
+        condition = (
+            f"diab={profile['diab']}",
+            f"hf={profile['hf']}"
+            )
         occupied = sum(
-            (p['diab'], p['hf']) == condition
+            (
+                f"diab={p['diab']}",
+                f"hf={p['hf']}"
+             ) == condition
             for p in self.occupied_spots
         )
         return self.capacity_by_condition.get(condition, 0) - occupied
