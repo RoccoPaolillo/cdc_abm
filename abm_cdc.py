@@ -110,6 +110,30 @@ class CaseComunita(mg.GeoAgent):
             for condition in self.model.random.sample(conditions, remainder):
                 self.capacity_by_condition[condition] += 1
 
+        elif model.specialization == 'max_specialization':
+            conditions = [
+                ("diab=yes", "hf=no"),
+                ("diab=no", "hf=yes"),
+                ("diab=yes", "hf=yes")]
+            eligible = self.district.eligible_population
+            counts = eligible.groupby(['diab', 'hf'])['value'].sum()
+            weights = [int(counts.get((d.split('=')[1], h.split('=')[1]), 0))
+                       for d, h in conditions]
+            # With no eligible residents, use equal shares as a fallback.
+            if sum(weights) == 0:
+                weights = [1, 1, 1]
+            total = sum(weights)
+            self.share_by_condition = dict(zip(conditions, [w / total for w in weights]))
+            # Largest remainder allocation, using exact integer arithmetic.
+            quotas = [divmod(self.spot_capacity * w, total) for w in weights]
+            self.capacity_by_condition = dict(zip(conditions, [q[0] for q in quotas]))
+            remaining = self.spot_capacity - sum(self.capacity_by_condition.values())
+            order = list(range(len(conditions)))
+            self.model.random.shuffle(order)  # Random tie-breaking only.
+            order.sort(key=lambda i: quotas[i][1], reverse=True)
+            for i in order[:remaining]:
+                self.capacity_by_condition[conditions[i]] += 1
+
     def available_spots_for(self, profile):
         if self.model.specialization == 'no_specialization':
             return self.available_spots
@@ -160,7 +184,7 @@ class PopulationModel(mesa.Model):
                  requests_per_district=10, spots_per_cdc=100,
                  specialization="no_specialization"):
         super().__init__(seed=seed)
-        if specialization not in ("no_specialization", "min_specialization"):
+        if specialization not in ("no_specialization", "min_specialization", "max_specialization"):
             raise ValueError("Invalid specialization scenario")
         self.specialization = specialization
         if not isinstance(requests_per_district, int) or requests_per_district < 0:
