@@ -39,18 +39,18 @@ class DistrictAgent(mg.GeoAgent):
     def cumulative_discharged(self):
         return int(self.population_table.discharged.sum())
 
-    def select_facility(self):
+    def select_facility(self, profile):
         if self.cdc: # it verifies if the cdc exists, not if it is satured
-            candidates = [c for c in self.cdc if c.available_spots > 0]
+            candidates = [c for c in self.cdc if c.available_spots_for(profile) > 0]
         else:
             eligible_neighbors = [
                 d for d in self.neighbors
-                if any(c.available_spots > 0 for c in d.cdc)
+                if any(c.available_spots_for(profile) > 0 for c in d.cdc)
             ]
             if not eligible_neighbors:
                 return None
             destination = self.model.random.choice(eligible_neighbors)
-            candidates = [c for c in destination.cdc if c.available_spots > 0]
+            candidates = [c for c in destination.cdc if c.available_spots_for(profile) > 0]
         return self.model.random.choice(candidates) if candidates else None
 
     def step(self):
@@ -70,7 +70,7 @@ class DistrictAgent(mg.GeoAgent):
             profile['profile_index'] = i
             self.population_table.at[i, 'available'] -= 1
             self.requests += 1
-            facility = self.select_facility()
+            facility = self.select_facility(profile)
             if facility is not None and facility.provide_assistance(profile):
                 self.satisfied += 1
                 if facility.distretto != self.distretto:
@@ -99,13 +99,30 @@ class CaseComunita(mg.GeoAgent):
         self.admissions = self.discharges = self.hours_provided = 0
         self.n_infermieri = int(max(7, self.district.population / 5000))
         self.spot_capacity = int((self.n_infermieri * 36) / (24 * 7)) #spots_per_cdc
+        self.capacity_by_condition = None
+        if model.specialization == 'min_specialization':
+            conditions = [('yes', 'no'), ('no', 'yes'), ('yes', 'yes')]
+            base, remainder = divmod(self.spot_capacity, 3)
+            self.capacity_by_condition = dict.fromkeys(conditions, base)
+            for condition in self.model.random.sample(conditions, remainder):
+                self.capacity_by_condition[condition] += 1
+
+    def available_spots_for(self, profile):
+        if self.model.specialization == 'no_specialization':
+            return self.available_spots
+        condition = (profile['diab'], profile['hf'])
+        occupied = sum(
+            (p['diab'], p['hf']) == condition
+            for p in self.occupied_spots
+        )
+        return self.capacity_by_condition.get(condition, 0) - occupied
 
     @property
     def available_spots(self):
         return self.spot_capacity - len(self.occupied_spots)
 
     def provide_assistance(self, profile):
-        if self.available_spots <= 0:
+        if self.available_spots_for(profile) <= 0:
             return False
         patient = {k: v for k, v in profile.items() if k not in ('value', 'available', 'discharged')}
         patient['remaining_hours'] = int(profile['care_hours'])
@@ -131,8 +148,12 @@ class CaseComunita(mg.GeoAgent):
 
 class PopulationModel(mesa.Model):
     def __init__(self, output_csv, shapefile, cdc_excel, sep=';', seed=None,
-                 requests_per_district=10, spots_per_cdc= 100 ):
+                 requests_per_district=10, spots_per_cdc=100,
+                 specialization="no_specialization"):
         super().__init__(seed=seed)
+        if specialization not in ("no_specialization", "min_specialization"):
+            raise ValueError("Invalid specialization scenario")
+        self.specialization = specialization
         if not isinstance(requests_per_district, int) or requests_per_district < 0:
             raise ValueError('requests_per_district must be a nonnegative integer')
         if not isinstance(spots_per_cdc, int) or spots_per_cdc <= 0:
