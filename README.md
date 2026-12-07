@@ -10,6 +10,7 @@ Each cdc has a number of spots available each hour due to the personnel availabl
 * spot_capacity = int((self.n_infermieri * 36) / (12 * 7))  (computed on week working hours of a nurse on a 12 hours shift for 7 days)
   
 Patients "admitted" occupy a spot for a time depending on their health profiles before being "discharged" so that they can be "remaining" in cure for more cycles occupying spots to other patients "unsatisfied" that are rejected and can be admitted at further cycles.
+Results concern the number of admitted, remaining, discharged and unsatisfied patients
 The distribution of spots can be set to three scenarios:
 * no_specialization (horizonthal care): the spots are occupied by who comes first, there is not specialization
 * min_specialization (minimal vertical care): the distribution of spots is equal among the health condition. Each condition has a 33% of the available spots reserved, only those with that condition are admitted to that spot
@@ -26,3 +27,11 @@ model_max = PopulationModel(
     specialization="max_specialization" 
 )
 
+run of model for 360 steps (12 hours shift for 30 days):
+for _ in range(360):
+model_max.step()
+
+In `results_specialization_yupiter.zip` thE results for running on the server on the threee specialization conditions at spatial scales for 360 steps (simulation 12 hours shift for 1 month = (12*30) = 360):
+* results_no12/min12/max12 = at regional level
+* results_district_no12/min12/max12 = for each district level
+* results_conditions_no12/min12/max12long = for each health condition within each district
