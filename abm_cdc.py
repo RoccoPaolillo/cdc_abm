@@ -193,7 +193,7 @@ class CaseComunita(mg.GeoAgent):
         self.remaining = []
         self.admitted = self.discharged = self.assisted = 0
         self.n_infermieri = int(max(7, self.district.population / 5000))
-        self.spot_capacity = int((self.n_infermieri * 36) / (24 * 7)) #spots_per_cdc
+        self.spot_capacity = int((self.n_infermieri * 36) / (12 * 7)) #spots_per_cdc
         self.capacity_by_condition = None
         if model.specialization == 'min_specialization':
             conditions = [   
