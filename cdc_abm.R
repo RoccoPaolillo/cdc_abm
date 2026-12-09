@@ -905,12 +905,6 @@ ggsave("synthpop_diseased.jpg", width = 4, height = 4.8, dpi = 300)
 
 
 
-
-
-
-
-
-
 ###########
 shapefile
 
