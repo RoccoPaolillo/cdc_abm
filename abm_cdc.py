@@ -209,7 +209,8 @@ class CaseComunita(mg.GeoAgent):
             conditions = [
                 ("diab=yes", "hf=no"),
                 ("diab=no", "hf=yes"),
-                ("diab=yes", "hf=yes")]
+                ("diab=yes", "hf=yes")
+                ]
             eligible = self.district.eligible_population
             counts = eligible.groupby(['diab', 'hf'])['value'].sum()
             weights = [int(counts.get((d.split('=')[1], h.split('=')[1]), 0))
@@ -228,6 +229,22 @@ class CaseComunita(mg.GeoAgent):
             order.sort(key=lambda i: quotas[i][1], reverse=True)
             for i in order[:remaining]:
                 self.capacity_by_condition[conditions[i]] += 1
+            for i, condition in enumerate(conditions):
+                if weights[i] > 0 and self.capacity_by_condition[condition] == 0:
+                    donors = [
+                        c for c in conditions
+                        if self.capacity_by_condition[c] > 1
+                        ]
+                    if donors:
+                        donor = max(
+                            donors,
+                            key = lambda c: (
+                                self.capacity_by_condition[c] -
+                                self.spot_capacity * self.share_by_condition[c]
+                                )
+                            )
+                        self.capacity_by_condition[donor] -= 1
+                        self.capacity_by_condition[condition] += 1
 
     def available_spots_for(self, profile):
         if self.model.specialization == 'no_specialization':
@@ -449,20 +466,3 @@ if __name__ == '__main__':
                             'CdC_Lazio_distretti_corr.xlsx', seed=42)
     print(model.district_summary().drop(columns='geometry'))
     # Run manually: model.step() or for _ in range(24): model.step()
-
-# computed    
-# df_capacity = model.district_summary()[
-#     ["distretto", "population", "n_cdc",
-#      "total_capacity", "remaining_patients"]
-# ].copy()
-
-# df_capacity["spots_patients"] = (
-#     df_capacity["total_capacity"] /
-#     df_capacity["remaining_patients"].replace(0, float("nan"))
-# )
-
-# df_capacity
-# df_capacity["spots_per_1000_patients"] = (
-#     df_capacity["total_capacity"] /
-#     df_capacity["remaining_patients"].replace(0, float("nan"))
-# ) * 1000
